@@ -1,9 +1,12 @@
 # Contributing to TracEon
 
-Thanks for considering a contribution. TracEon is a high-performance, zero-copy,
-lock-free C++20 genomic data cache, and the bar for what lands in `main` is
-deliberately high: architectural invariants, performance, and byte-identical
-correctness are non-negotiable.
+Thanks for considering a contribution. TracEon is a C++20 genomic data cache
+whose steady-state local reads use a lock-free publication check and read-only
+hash lookup, while teardown and reload require external reader quiescence. Local
+`getView()` calls return borrowed `std::string_view`s into the active arena or
+mapping, whereas the optional remote client returns owned `std::string` payloads.
+The bar for what lands in `main` is deliberately high: architectural invariants,
+performance, and byte-identical correctness are non-negotiable.
 
 ## Code of Conduct
 

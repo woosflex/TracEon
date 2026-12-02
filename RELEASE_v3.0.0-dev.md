@@ -26,7 +26,7 @@
 ### 4. Unified CLI Tool (`traceon`)
 - Added unified multi-command CLI:
   - `traceon build`: Build portable binary caches from FASTA/FASTQ inputs with optional `--mapped` mode.
-  - `traceon serve`: Launch resident zero-copy TCP lookup service with configured admission caps.
+  - `traceon serve`: Launch resident TCP lookup service backed by an immutable local cache with configured admission caps.
   - `traceon query`: Perform sub-millisecond single and batch queries from stdin or command-line arguments against a resident server.
   - `traceon info`: Inspect served snapshot ID, capabilities, and record counts.
 
@@ -39,6 +39,6 @@
 - **Comprehensive Test Suite**: 23/23 CTest targets passing across Linux and macOS.
 - **ThreadSanitizer Clean**: Verified under Apple Clang and GCC ThreadSanitizer (`-fsanitize=thread`).
 - **Installed Consumer Validation**: Automated downstream CMake build and consumption check verified in CI.
-- **Fuzz Hardened**: 7 libFuzzer targets covering parser, cache, k-mer, and protocol decoding boundaries.
+- **Fuzz Hardened**: 6 libFuzzer targets covering binary-cache loader, GZIP, FASTA/FASTQ, and k-mer encoding/API boundaries.
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete change ledger.

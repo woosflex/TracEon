@@ -39,7 +39,7 @@ replacement of mapper seeding/chaining/alignment engines.
   Historical v1/current differences are not a substitute for this control.
 
 This slice is implemented and locally validated: [results and limitations](docs/mapped-storage-validation.md).
-All work remains an uncommitted 3.0.0-dev candidate. See [unreleased changes](CHANGELOG.md).
+This work is committed on the `v3.0.0-dev` pre-release tag (not yet a final `v3.0.0` release). See [CHANGELOG.md](CHANGELOG.md).
 
 ## Next priorities
 
@@ -48,7 +48,7 @@ All work remains an uncommitted 3.0.0-dev candidate. See [unreleased changes](CH
 | Done locally | Validate the mapped local path | 23 regression checks pass; the same-library comparison verifies 40,439,940 delivered records and lower aggregate PSS across four mapped readers. Single-host limits remain. |
 | 2 | Prove usefulness in a repeated-record workflow | A realistic workload repeatedly selects records from one stable dataset. Compare persistent HTSlib and pyfastx, include preparation/restore and useful computation, and retain losses. No mapper internals need replacing. |
 | 3 | Make the local API accessible | Build a narrow binding for the workflow's actual language if C++ integration is insufficient. Specify ownership, missing IDs, and sequence/quality semantics before expanding the API. |
-| 4 | Release a reproducible candidate | Review the uncommitted changes, settle compatibility, run CI/downstream checks at an exact revision, and package source, tools, and evidence. |
+| 4 | Release a reproducible candidate | Review the `v3.0.0-dev` pre-release candidate, settle compatibility, run CI/downstream checks at an exact revision, and package source, tools, and evidence. |
 | 5 | Open-source release & community | Release reproducible candidate, update public documentation and benchmarks, and support community integrations. |
 
 A second machine is unavailable. Mark all current measurements as single-host;

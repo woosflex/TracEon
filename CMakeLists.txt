@@ -177,6 +177,8 @@ target_link_libraries(read_scaling PRIVATE traceon_core Threads::Threads)
 # --- Example Usage (NEW) ---
 add_executable(example_usage examples/simple_usage.cpp)
 target_link_libraries(example_usage PRIVATE traceon_core)
+add_executable(basic_retrieval examples/basic_retrieval.cpp)
+target_link_libraries(basic_retrieval PRIVATE traceon_core)
 
 # ── K-mer experimental targets (OUT of the core umbrella) ──────────────────
 # traceon_kmer is deliberately NOT part of CORE_SOURCES, does not appear in

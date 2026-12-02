@@ -6,7 +6,7 @@
  * 
  * @section DESCRIPTION
  * TracEon is a C++20 library for indexing and caching genomic data (FASTA/FASTQ)
- * with zero-copy architecture and lock-free concurrency.
+ * with borrowed-view local lookups and an immutable-phase concurrent read path.
  * 
  * @section FEATURES
  * - Borrowed string views for local sequence-payload access
@@ -24,7 +24,7 @@
  * 
  * // Later session:
  * cache.restore("genome.bin");             // Decompress, validate, then publish
- * std::string_view seq = cache.getView("read_001"); // Zero-copy access
+ * std::string_view seq = cache.getView("read_001"); // Borrowed view (no copy)
  * @endcode
  * 
  * @section LIFECYCLE
@@ -49,11 +49,12 @@
  * 
  * @section ARCHITECTURE
  * - Cache: High-level API wrapper
- * - SmartStrategy: Core engine (arena allocation, lock-free reads)
+ * - SmartStrategy: Core engine (arena/mapped storage, immutable-phase lock-free reads)
  * - MapDefs: ankerl::unordered_dense with transparent wyhash-style hashing
  * - Crc32c: CRC-32C with SSE4.2/AArch64/table dispatch (v4/v5 checksum)
  * 
- * For architectural details, see docs/architecture/ADR-001-lock-free-reads.md
+ * For architectural details, see docs/architecture.md, docs/concurrency.md,
+ * and docs/architecture/ADR-001-lock-free-reads.md.
  */
 
 #ifndef TRACEON_H
