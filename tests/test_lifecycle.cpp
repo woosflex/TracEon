@@ -270,3 +270,59 @@ TEST_CASE("Lifecycle: failed load leaves no partial state (failure atomicity)",
     fs::remove(src);
     fs::remove(bin);
 }
+
+
+TEST_CASE("Lifecycle: concurrent getArenaBytes() during load, restore, and clear",
+          "[strategy][lifecycle][concurrency]") {
+    const std::string src = "lifecycle_arena_bytes.fasta";
+    const std::string mapped_bin = "lifecycle_arena_bytes.traceon";
+    const std::string fasta_content = ">s1\nACGTACGT\n>s2\nTGCATGCA\n";
+    {
+        std::ofstream out(src);
+        out << fasta_content;
+    }
+
+    TracEon::Cache cache;
+    cache.loadFile(src);
+    const size_t fasta_bytes = cache.getArenaBytes();
+    REQUIRE(fasta_bytes == fasta_content.size());
+    cache.save(mapped_bin, TracEon::CacheStorage::Mapped);
+    const size_t mapped_bytes = fs::file_size(mapped_bin);
+    cache.clearCache();
+    REQUIRE(cache.getArenaBytes() == 0);
+
+    const std::string manual_id = "m1";
+    const std::string manual_seq = "GGGGCCCC";
+    const size_t manual_bytes = manual_id.size() + manual_seq.size();
+
+    std::atomic<bool> done{false};
+    std::atomic<bool> unexpected{false};
+    auto reader = [&] {
+        while (!done.load(std::memory_order_acquire)) {
+            const size_t bytes = cache.getArenaBytes();
+            if (bytes != 0 && bytes != fasta_bytes &&
+                bytes != mapped_bytes && bytes != manual_bytes) {
+                unexpected.store(true, std::memory_order_relaxed);
+            }
+        }
+    };
+
+    std::thread r1(reader);
+    std::thread r2(reader);
+    for (int i = 0; i < 40; ++i) {
+        cache.loadFile(src);
+        cache.restore(mapped_bin);
+        cache.clearCache();
+        cache.set(manual_id, manual_seq);
+        cache.clearCache();
+    }
+    done.store(true, std::memory_order_release);
+    r1.join();
+    r2.join();
+
+    REQUIRE_FALSE(unexpected.load(std::memory_order_relaxed));
+    REQUIRE(cache.getArenaBytes() == 0);
+
+    fs::remove(src);
+    fs::remove(mapped_bin);
+}

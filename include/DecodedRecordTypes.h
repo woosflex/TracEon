@@ -2,6 +2,7 @@
 #define TRACEON_DECODEDRECORDTYPES_H
 
 #include <string>
+#include <string_view>
 
 namespace TracEon {
 

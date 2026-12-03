@@ -328,57 +328,13 @@ size_t SmartStrategy::getAvailableMemory() {
 // Minimum compressed size to try parallel decompression (avoid overhead for tiny files)
 static constexpr size_t PARALLEL_GZIP_THRESHOLD = 1024 * 1024; // 1MB
 
-std::vector<size_t> SmartStrategy::scanGzipStreams(const std::string& filepath) const {
+static std::vector<size_t> scanGzipStreamsFrom(const unsigned char* compressed,
+                                               size_t file_size,
+                                               size_t start_offset,
+                                               const std::string& filepath) {
     std::vector<size_t> offsets;
-
-    // mmap instead of reading the whole compressed file into a heap buffer:
-    // loadGzipParallel() mmaps this same file again immediately afterwards,
-    // so a full heap read here was a redundant full-size copy of the
-    // compressed input held in memory purely to scan for magic bytes.
-    MMapHandle mmap_scan;
-#ifdef _WIN32
-    mmap_scan.hFile = CreateFileA(filepath.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                                   NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (mmap_scan.hFile == INVALID_HANDLE_VALUE) return offsets;
-    LARGE_INTEGER fs{};
-    if (!GetFileSizeEx(mmap_scan.hFile, &fs)) return offsets;
-    mmap_scan.size = static_cast<size_t>(fs.QuadPart);
-    if (mmap_scan.size < 18) return offsets; // Too small to contain even one GZIP stream
-    mmap_scan.hMap = CreateFileMappingA(mmap_scan.hFile, NULL, PAGE_READONLY, 0, 0, NULL);
-    if (!mmap_scan.hMap) return offsets;
-    mmap_scan.data = MapViewOfFile(mmap_scan.hMap, FILE_MAP_READ, 0, 0, 0);
-    if (!mmap_scan.data) return offsets;
-#else
-    mmap_scan.fd = open(filepath.c_str(), O_RDONLY);
-    if (mmap_scan.fd == -1) return offsets;
-    struct stat sb{};
-    if (fstat(mmap_scan.fd, &sb) == -1) return offsets;
-    mmap_scan.size = static_cast<size_t>(sb.st_size);
-    if (mmap_scan.size < 18) return offsets; // Too small to contain even one GZIP stream
-    mmap_scan.data = ::mmap(NULL, mmap_scan.size, PROT_READ, MAP_PRIVATE, mmap_scan.fd, 0);
-    if (mmap_scan.data == MAP_FAILED) return offsets;
-#endif
-
-    const unsigned char* compressed = static_cast<const unsigned char*>(mmap_scan.data);
-    size_t file_size = mmap_scan.size;
-
-    // Find real stream boundaries by actually decoding each member with zlib
-    // rather than scanning for the 0x1f 0x8b 0x08 magic bytes in isolation.
-    // Highly-compressible genomic payloads make that byte sequence common
-    // enough to appear *inside* a single member's compressed data purely by
-    // chance (observed in practice: NCBI single-member FASTA.gz files with
-    // 2-3 "matches" that were never real stream headers). Splitting at a
-    // bogus offset feeds inflate() a truncated/misaligned deflate stream,
-    // which can decode into gigabytes of garbage via LZ77 back-references —
-    // not a real OOM, but indistinguishable from one without this fix.
-    //
-    // Output is discarded into a small reusable scratch buffer: we only need
-    // to know where each member's compressed data ends (via inflate's
-    // avail_in bookkeeping and Z_STREAM_END), not the decompressed content
-    // itself, so this dry run stays cheap and constant-memory regardless of
-    // file size.
     std::vector<char> scratch(64 * 1024);
-    size_t offset = 0;
+    size_t offset = start_offset;
     bool last_member_complete = true; // false when a member decode failed
     while (offset + 3 <= file_size &&
            compressed[offset] == 0x1f && compressed[offset + 1] == 0x8b &&
@@ -416,17 +372,7 @@ std::vector<size_t> SmartStrategy::scanGzipStreams(const std::string& filepath) 
         offset += consumed;
     }
 
-    // Trailing data after the last member. zlib-ng's gz_look() silently
-    // discards bytes that do not begin a new member, so a file like
-    // 'valid.gz || garbage || valid2.gz' would otherwise decompress only the
-    // first part and serve it as complete (P0 data-integrity bug). Raw
-    // inflate knows the exact member end, so any leftover bytes that do not
-    // begin a valid member are rejected here. A member decode that failed to
-    // reach Z_STREAM_END means the stream is truncated/corrupt — rejected
-    // with an accurate message instead of letting the parallel decoder
-    // balloon memory on repeated Z_BUF_ERROR before failing with a
-    // misleading OOM error.
-    if (!offsets.empty() && offset < file_size) {
+    if (offset < file_size && (!offsets.empty() || start_offset > 0)) {
         if (last_member_complete) {
             throw std::runtime_error(
                 "GZIP file has trailing data after the last gzip stream: " + filepath);
@@ -436,10 +382,43 @@ std::vector<size_t> SmartStrategy::scanGzipStreams(const std::string& filepath) 
             std::to_string(offsets.back()) + ": " + filepath);
     }
 
-    // Fallback: if no valid header found (shouldn't happen for valid GZIP), return offset 0
-    if (offsets.empty()) offsets.push_back(0);
-
+    if (offsets.empty()) offsets.push_back(start_offset);
     return offsets;
+}
+
+std::vector<size_t> SmartStrategy::scanGzipStreams(const std::string& filepath) const {
+    std::vector<size_t> offsets;
+
+    // mmap instead of reading the whole compressed file into a heap buffer:
+    // loadGzipParallel() mmaps this same file again immediately afterwards,
+    // so a full heap read here was a redundant full-size copy of the
+    // compressed input held in memory purely to scan for magic bytes.
+    MMapHandle mmap_scan;
+#ifdef _WIN32
+    mmap_scan.hFile = CreateFileA(filepath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                   NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (mmap_scan.hFile == INVALID_HANDLE_VALUE) return offsets;
+    LARGE_INTEGER fs{};
+    if (!GetFileSizeEx(mmap_scan.hFile, &fs)) return offsets;
+    mmap_scan.size = static_cast<size_t>(fs.QuadPart);
+    if (mmap_scan.size < 18) return offsets; // Too small to contain even one GZIP stream
+    mmap_scan.hMap = CreateFileMappingA(mmap_scan.hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!mmap_scan.hMap) return offsets;
+    mmap_scan.data = MapViewOfFile(mmap_scan.hMap, FILE_MAP_READ, 0, 0, 0);
+    if (!mmap_scan.data) return offsets;
+#else
+    mmap_scan.fd = open(filepath.c_str(), O_RDONLY);
+    if (mmap_scan.fd == -1) return offsets;
+    struct stat sb{};
+    if (fstat(mmap_scan.fd, &sb) == -1) return offsets;
+    mmap_scan.size = static_cast<size_t>(sb.st_size);
+    if (mmap_scan.size < 18) return offsets; // Too small to contain even one GZIP stream
+    mmap_scan.data = ::mmap(NULL, mmap_scan.size, PROT_READ, MAP_PRIVATE, mmap_scan.fd, 0);
+    if (mmap_scan.data == MAP_FAILED) return offsets;
+#endif
+
+    const unsigned char* compressed = static_cast<const unsigned char*>(mmap_scan.data);
+    return scanGzipStreamsFrom(compressed, mmap_scan.size, 0, filepath);
 }
 
 void SmartStrategy::loadGzipParallel(const std::string& filepath,
@@ -586,7 +565,8 @@ void SmartStrategy::loadGzipParallel(const std::string& filepath,
     // alive at any given time. This is what lets the OOM guard's
     // `total_reserved_bytes` reflect real concurrent memory use instead of
     // accumulating across every stream in the file.
-    text_arena_.clear();
+    // Callers (loadGzipInternal) clear text_arena_ before starting; append
+    // decoded chunks in stream index order.
     for (size_t batch_start = 0; batch_start < num_streams; batch_start += num_threads) {
         size_t batch_end = std::min(batch_start + num_threads, num_streams);
 
@@ -614,143 +594,156 @@ void SmartStrategy::loadGzipParallel(const std::string& filepath,
     mmap.reset();
 }
 
-void SmartStrategy::loadGzipSingleStream(const std::string& filepath) {
-    const size_t CHUNK_SIZE = 1024 * 1024; // 1MB
+void SmartStrategy::loadGzipInternal(const std::string& filepath) {
+    MMapHandle mmap_file;
+#ifdef _WIN32
+    mmap_file.hFile = CreateFileA(filepath.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (mmap_file.hFile == INVALID_HANDLE_VALUE)
+        throw std::runtime_error("Cannot open GZIP file: " + filepath);
+    LARGE_INTEGER fs{};
+    if (!GetFileSizeEx(mmap_file.hFile, &fs))
+        throw std::runtime_error("Cannot determine GZIP file size: " + filepath);
+    mmap_file.size = static_cast<size_t>(fs.QuadPart);
+    if (mmap_file.size < 18)
+        throw std::runtime_error("GZIP stream truncated or corrupt: " + filepath);
+    mmap_file.hMap = CreateFileMappingA(mmap_file.hFile, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!mmap_file.hMap) throw std::runtime_error("CreateFileMapping failed: " + filepath);
+    mmap_file.data = MapViewOfFile(mmap_file.hMap, FILE_MAP_READ, 0, 0, 0);
+    if (!mmap_file.data) throw std::runtime_error("MapViewOfFile failed: " + filepath);
+#else
+    mmap_file.fd = open(filepath.c_str(), O_RDONLY);
+    if (mmap_file.fd == -1) throw std::runtime_error("Cannot open GZIP file: " + filepath);
+    struct stat sb{};
+    if (fstat(mmap_file.fd, &sb) == -1)
+        throw std::runtime_error("Cannot determine GZIP file size: " + filepath);
+    mmap_file.size = static_cast<size_t>(sb.st_size);
+    if (mmap_file.size < 18)
+        throw std::runtime_error("GZIP stream truncated or corrupt: " + filepath);
+    mmap_file.data = ::mmap(NULL, mmap_file.size, PROT_READ, MAP_PRIVATE, mmap_file.fd, 0);
+    if (mmap_file.data == MAP_FAILED) throw std::runtime_error("mmap failed: " + filepath);
+#endif
 
+    const unsigned char* compressed = static_cast<const unsigned char*>(mmap_file.data);
+    const size_t file_size = mmap_file.size;
     text_arena_.clear();
 
-    // Pre-size text_arena_ with 3x heuristic and OOM guard. `raw_size` is
-    // kept in scope for the trailing-garbage reconciliation below.
-    std::error_code size_ec;
-    const uintmax_t raw_size = std::filesystem::file_size(filepath, size_ec);
-    if (!size_ec && raw_size > 0) {
-        const size_t estimated_size = static_cast<size_t>(raw_size * 3);
-        const size_t avail_mem = getAvailableMemory();
-        const size_t reserve_size = (avail_mem > 0)
-            ? std::min(estimated_size, avail_mem / 4)
-            : estimated_size;
-        try {
-            text_arena_.reserve(reserve_size);
-        } catch (const std::bad_alloc&) {
-            std::cerr << "SmartStrategy OOM: failed to reserve "
-                      << reserve_size << " bytes for " << filepath
-                      << " (compressed=" << raw_size << ", estimated="
-                      << estimated_size << ")" << std::endl;
-            throw;
+    // Heuristic: 4x compressed size covers typical ~3:1 FASTA/FASTQ ratios
+    // without capacity doubling; >4:1 inputs still grow geometrically under
+    // the OOM guard, and <2.67:1 inputs are trimmed if excess exceeds 50%.
+    const size_t estimated = file_size > std::numeric_limits<size_t>::max() / 4
+        ? std::numeric_limits<size_t>::max() : file_size * 4;
+    const size_t init_avail = getAvailableMemory();
+    const size_t reserve_size = std::max<size_t>(
+        init_avail > 0 ? std::min(estimated, init_avail / 4) : estimated, 64 * 1024);
+
+    auto inflate_member = [&](size_t& offset) {
+        if (offset + 3 > file_size ||
+            compressed[offset] != 0x1f || compressed[offset + 1] != 0x8b ||
+            compressed[offset + 2] != 0x08) {
+            throw std::runtime_error(
+                offset == 0 ? "GZIP stream truncated or corrupt: " + filepath
+                            : "GZIP file has trailing data after the last gzip stream: " + filepath);
         }
-    } else {
-        text_arena_.reserve(CHUNK_SIZE * 4);
-    }
 
-    gzFile file = gzopen(filepath.c_str(), "rb");
-    if (!file) throw std::runtime_error("Cannot open GZIP file: " + filepath);
+        z_stream strm = {};
+        if (inflateInit2(&strm, 15 + 16) != Z_OK)
+            throw std::runtime_error("inflateInit2 failed: " + filepath);
+        struct InflateGuard {
+            z_stream* stream;
+            ~InflateGuard() { inflateEnd(stream); }
+        } inflate_guard{&strm};
 
-    auto chunk = std::make_unique<char[]>(CHUNK_SIZE);
-    size_t write_pos = 0;
+        size_t input_pos = offset;
+        size_t write_pos = text_arena_.size();
+        int ret = Z_OK;
 
-    try {
-        while (true) {
-            size_t required = write_pos + CHUNK_SIZE;
-            if (required > text_arena_.capacity()) {
-                // Zip-bomb guard: pre-check the new size against available
-                // memory BEFORE reserving. A post-hoc try/catch around
-                // reserve() is not enough — under Linux overcommit the
-                // allocation can succeed and the process gets OOM-killed
-                // during the later memcpy. The initial reserve above caps at
-                // avail_mem/4, but the geometric growth here had no budget
-                // check of its own, so a tiny highly-compressible file could
-                // balloon text_arena_ to the full machine memory.
+        while (ret != Z_STREAM_END) {
+            if (strm.avail_in == 0 && input_pos < file_size) {
+                const uInt window = detail::zlibWindowSize(file_size - input_pos);
+                strm.next_in = const_cast<Bytef*>(compressed + input_pos);
+                strm.avail_in = window;
+                input_pos += window;
+            }
+            if (write_pos == text_arena_.size()) {
                 const size_t avail_mem_gz = getAvailableMemory();
-                if (avail_mem_gz > 0 && required > avail_mem_gz / 2) {
+                const size_t budget_cap = avail_mem_gz > 0 ? avail_mem_gz / 2
+                    : std::numeric_limits<size_t>::max();
+                if (write_pos >= budget_cap) {
                     throw std::runtime_error(
-                        "SmartStrategy OOM guard: refusing to grow GZIP buffer to " +
-                        std::to_string(required) + " bytes from " + filepath +
+                        "SmartStrategy OOM guard: refusing to grow GZIP buffer beyond " +
+                        std::to_string(write_pos) + " bytes from " + filepath +
                         " (available memory ~" + std::to_string(avail_mem_gz) + " bytes)");
                 }
-                text_arena_.reserve(std::max(text_arena_.capacity() * 2, required));
-            }
-            text_arena_.resize(required);
-
-            int bytes_read = gzread(file, chunk.get(), CHUNK_SIZE);
-            if (bytes_read < 0) {
-                int err;
-                const char* error_msg = gzerror(file, &err);
-                text_arena_.clear();
-                throw std::runtime_error("GZIP read error: " + std::string(error_msg));
-            }
-            if (bytes_read == 0) {
-                // gzread() returns 0 both at a clean EOF and when the stream
-                // is truncated mid-deflate. zlib-ng's zlib-compat gzread does
-                // NOT return -1 for a truncated stream (verified: gzread
-                // returns partial data, then 0, with gzerror == Z_BUF_ERROR
-                // 'unexpected end of file'), so the old code treated a
-                // truncated stream as clean EOF and silently served the
-                // partial data as complete (P0 data-integrity bug). Consult
-                // gzerror and reject anything that did not end cleanly.
-                int err = Z_OK;
-                const char* error_msg = gzerror(file, &err);
-                if (err != Z_OK) {
-                    text_arena_.clear();
-                    throw std::runtime_error(
-                        "GZIP stream truncated or corrupt: " +
-                        std::string(error_msg ? error_msg : ""));
+                const size_t step = std::min(STREAM_CHUNK_SIZE, budget_cap - write_pos);
+                const size_t required = write_pos + step;
+                if (required > text_arena_.capacity()) {
+                    const size_t cap = text_arena_.capacity();
+                    const size_t doubled = cap > std::numeric_limits<size_t>::max() / 2
+                        ? std::numeric_limits<size_t>::max() : cap * 2;
+                    const size_t target_cap = std::max({reserve_size, doubled, required});
+                    text_arena_.reserve(std::min(target_cap, budget_cap));
                 }
-                break;
+                text_arena_.resize(required);
             }
-            std::memcpy(text_arena_.data() + write_pos, chunk.get(), bytes_read);
-            write_pos += static_cast<size_t>(bytes_read);
-        }
 
-        // ── Trailing-garbage check ─────────────────────────────────────────
-        // zlib-ng's gz_look() silently discards bytes after the last valid
-        // member that do not begin the gzip magic, reporting a clean Z_OK
-        // EOF — so gzerror alone cannot catch 'valid.gz || garbage ||
-        // valid2.gz', which would otherwise decompress only up to the garbage
-        // and serve that as the complete file. gzoffset() reports the
-        // compressed-file position of the next byte to be consumed; for a
-        // well-formed file this equals the file size exactly (verified for
-        // single-member and cleanly-concatenated files). Trailing data larger
-        // than zlib-ng's internal 128 KiB read buffer leaves gzoffset short
-        // of the file size and is rejected here. A smaller tail is absorbed
-        // by that buffer during the final read and is indistinguishable from
-        // a clean EOF through the gzread() API; files ≥ 1 MiB additionally
-        // get exact coverage from scanGzipStreams(), which decodes every
-        // member with raw inflate and knows the precise member end.
-        if (!size_ec && raw_size > 0) {
-            const z_off_t consumed = gzoffset(file);
-            if (consumed >= 0 && static_cast<uintmax_t>(consumed) < raw_size) {
-                text_arena_.clear();
+            const uInt output_window = detail::zlibWindowSize(text_arena_.size() - write_pos);
+            strm.next_out = reinterpret_cast<Bytef*>(text_arena_.data() + write_pos);
+            strm.avail_out = output_window;
+            ret = inflate(&strm, Z_NO_FLUSH);
+
+            if (ret == Z_STREAM_ERROR || ret == Z_DATA_ERROR || ret == Z_MEM_ERROR) {
                 throw std::runtime_error(
-                    "GZIP file has trailing data after the last gzip stream: " +
-                    filepath);
+                    "GZIP stream truncated or corrupt: inflate error " + std::to_string(ret));
+            }
+            write_pos += static_cast<size_t>(output_window - strm.avail_out);
+            if (ret == Z_BUF_ERROR && strm.avail_in == 0 && input_pos == file_size) {
+                throw std::runtime_error(
+                    "GZIP stream truncated or corrupt at offset " +
+                    std::to_string(offset) + ": " + filepath);
             }
         }
-    } catch (...) {
-        gzclose(file);
-        text_arena_.clear();
-        throw;
-    }
-    gzclose(file);
 
-    text_arena_.resize(write_pos);
-    text_arena_.shrink_to_fit();
-}
+        const size_t consumed = (input_pos - offset) - strm.avail_in;
+        if (consumed == 0) {
+            throw std::runtime_error(
+                "GZIP stream truncated or corrupt at offset " +
+                std::to_string(offset) + ": " + filepath);
+        }
+        text_arena_.resize(write_pos);
+        offset += consumed;
+    };
 
-void SmartStrategy::loadGzipInternal(const std::string& filepath) {
-    std::error_code ec;
-    const uintmax_t file_size = std::filesystem::file_size(filepath, ec);
-    const bool large_enough = (!ec && file_size >= PARALLEL_GZIP_THRESHOLD);
+    auto finish_arena = [&] {
+        mmap_file.cleanup();
+        if (text_arena_.capacity() > text_arena_.size() + text_arena_.size() / 2)
+            text_arena_.shrink_to_fit();
+    };
 
-    // Always perform the raw-inflate member walk. gzread/gzoffset can consume
-    // a short non-member suffix into an internal buffer and report clean EOF,
-    // so restricting this check to large inputs made integrity size-dependent.
-    const auto streams = scanGzipStreams(filepath);
-    if (large_enough && streams.size() > 1) {
-        loadGzipParallel(filepath, streams);
+    // Single-pass decode of member 0 directly into text_arena_.
+    size_t offset = 0;
+    inflate_member(offset);
+    if (offset == file_size) {
+        finish_arena();
         return;
     }
 
-    loadGzipSingleStream(filepath);
+    if (file_size - offset < PARALLEL_GZIP_THRESHOLD) {
+        while (offset < file_size) inflate_member(offset);
+        finish_arena();
+        return;
+    }
+
+    // Large concatenated tail: validate remaining stream boundaries, then
+    // decode them in parallel and append after member 0.
+    const auto remaining_streams = scanGzipStreamsFrom(compressed, file_size, offset, filepath);
+    if (remaining_streams.size() == 1) {
+        inflate_member(offset);
+        finish_arena();
+        return;
+    }
+    mmap_file.cleanup();
+    loadGzipParallel(filepath, remaining_streams);
 }
 
 void SmartStrategy::validateInputArena(bool is_fastq) const {
@@ -1796,6 +1789,7 @@ size_t SmartStrategy::getFileCacheSize() const {
 }
 
 size_t SmartStrategy::getArenaBytes() const {
+    std::shared_lock<std::shared_mutex> lock(cache_mutex_);
     return text_arena_.size() + (mmap_handle_ ? mmap_handle_->size : 0) +
            manual_store_bytes_.load(std::memory_order_relaxed);
 }

@@ -336,11 +336,6 @@ private:
                           const std::vector<size_t>& stream_offsets);
 
     /**
-     * @brief Single-threaded GZIP decompression into text_arena_ (original path).
-     */
-    void loadGzipSingleStream(const std::string& filepath);
-
-    /**
      * @brief Cross-platform available physical memory in bytes.
      * Uses /proc/meminfo (Linux), sysctl (macOS), GlobalMemoryStatusEx (Windows).
      * Returns 0 on failure (caller falls back to geometric growth).
